@@ -994,11 +994,20 @@ EOT;
          */
         public function isPaymentVerified($order, array $payment)
         {
-            return ($order instanceof WC_Order)
-                && $order->get_payment_method() === $this->id
+            if (!($order instanceof WC_Order))
+            {
+                return false;
+            }
+
+            // Same amount getOrderCreationData() sends; catches totals changed after the Durianpay order was made
+            $expectedAmount = round($order->get_total() - (float) $this->getShippingFee($order));
+
+            return $order->get_payment_method() === $this->id
                 && $order->needs_payment()
                 && ($payment['status'] ?? null) === 'completed'
-                && ($payment['order']['order_ref_id'] ?? null) === (string) $order->get_id();
+                && ($payment['order']['order_ref_id'] ?? null) === (string) $order->get_id()
+                && ($payment['order']['currency'] ?? null) === $this->getOrderCurrency($order)
+                && (float) ($payment['order']['amount'] ?? -1) === (float) $expectedAmount;
         }
 
          /**
