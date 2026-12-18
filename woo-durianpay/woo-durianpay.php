@@ -3,8 +3,8 @@
  * Plugin Name: Durianpay for WooCommerce
  * Plugin URI: https://durianpay.id/plugins/woocommerce
  * Description: Durianpay Payment Gateway Integration for WooCommerce
- * Version: 2.0.0
- * Stable tag: 2.0.0
+ * Version: 2.0.1
+ * Stable tag: 2.0.1
  * Requires PHP: 8.0
  * Author: Team Durianpay
  * WC tested up to: 9.1.2
@@ -961,6 +961,46 @@ EOT;
             return new Api($this->getSetting('key_id'), $this->getSetting('key_secret'));
         }
 
+        /**
+         * Fetches a payment, with its order, from the Durianpay API.
+         * Returns the payment data, or an empty array if Durianpay did not return one.
+         */
+        public function fetchPayment($paymentId)
+        {
+            // Payment IDs look like pay_XXXX; anything else never reaches the URL
+            if (!is_string($paymentId) || preg_match('/^[A-Za-z0-9_]+$/', $paymentId) !== 1)
+            {
+                return [];
+            }
+
+            try
+            {
+                // Api::getFullUrl() drops the last character, hence the trailing "/"
+                $response = $this->getDurianpayApiInstance()->request->request('GET', "payments/$paymentId?expand=order/");
+            }
+            catch (Exception $e)
+            {
+                error_log('Durianpay: could not fetch payment ' . $paymentId . ': ' . $e->getMessage());
+                return [];
+            }
+
+            // The SDK does not check HTTP status codes: an error response simply has no "data"
+            return is_array($response['data'] ?? null) ? $response['data'] : [];
+        }
+
+        /**
+         * Whether Durianpay reports $payment (from fetchPayment) as completed for this
+         * unpaid Durianpay order. Never mark an order paid on the browser's or a webhook's word.
+         */
+        public function isPaymentVerified($order, array $payment)
+        {
+            return ($order instanceof WC_Order)
+                && $order->get_payment_method() === $this->id
+                && $order->needs_payment()
+                && ($payment['status'] ?? null) === 'completed'
+                && ($payment['order']['order_ref_id'] ?? null) === (string) $order->get_id();
+        }
+
          /**
          * Check for valid durianpay server callback
          **/
@@ -986,16 +1026,14 @@ EOT;
             if ($orderId  and !empty($_POST[self::DURIANPAY_PAYMENT_ID]))
             {
                 $error = "";
-                $success = false;
+                $durianpayPaymentId = sanitize_text_field($_POST[self::DURIANPAY_PAYMENT_ID]);
 
-                try
+                // The browser saying "paid" proves nothing: ask Durianpay.
+                $success = $this->isPaymentVerified($order, $this->fetchPayment($durianpayPaymentId));
+
+                if ($success === false)
                 {
-                    $success = true;
-                    $durianpayPaymentId = sanitize_text_field($_POST[self::DURIANPAY_PAYMENT_ID]);
-                }
-                catch (Errors\SignatureVerificationError $e)
-                {
-                    $error = 'WOOCOMMERCE_ERROR: Payment to Durianpay Failed. ' . $e->getMessage();
+                    $error = 'WOOCOMMERCE_ERROR: Durianpay has not confirmed this payment.';
                 }
             }
             else
