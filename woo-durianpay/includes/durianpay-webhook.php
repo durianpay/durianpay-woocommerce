@@ -98,20 +98,19 @@ class DP_Webhook
      */
     protected function paymentCompleted(array $data)
     {
-        //
-        // Order entity should be sent as part of the webhook payload
-        //
-        $orderId = intval($data['data']['order_ref_id']);
+        // Anyone can call this endpoint, so the body is only a hint: take the payment ID
+        // from it and get everything else, including which order it pays, from Durianpay.
+        $durianpayPaymentId = $data['data']['id'] ?? null;
 
-        $order = wc_get_order($orderId);
+        $payment = $this->durianpay->fetchPayment($durianpayPaymentId);
 
-        // If it is already marked as completed, ignore the event
-        if ($order->get_status() !== "pending")
+        $order = wc_get_order(intval($payment['order']['order_ref_id'] ?? 0));
+
+        // Also skips orders that are already paid
+        if ($this->durianpay->isPaymentVerified($order, $payment) === false)
         {
             return;
         }
-
-        $durianpayPaymentId = $data['data']['id'];
 
         $this->durianpay->updateOrder($order, true, "", $durianpayPaymentId, null, true);
         $order->update_status('processing');
