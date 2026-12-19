@@ -62,10 +62,16 @@ class Request
         curl_setopt($ch, CURLOPT_TIMEOUT, 30);
 
         $output = curl_exec($ch);
-
+        $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         curl_close($ch);
 
-        return json_decode($output, true);
+        $response = is_string($output) ? json_decode($output, true) : null;
+        if ($status < 200 || $status >= 300 || !is_array($response)) {
+            $response = is_array($response) ? $response : [];
+            unset($response['data']);
+            $response['error'] = $response['error'] ?? 'Durianpay API request failed';
+        }
+        return $response;
     }
 
     /**

@@ -60,8 +60,6 @@ class DP_Webhook
             return;
         }
 
-        error_log(serialize($data));
-
         $enabled = $this->durianpay->getSetting('enable_webhook');
 
         if (($enabled === 'yes') and
@@ -101,19 +99,33 @@ class DP_Webhook
         // Anyone can call this endpoint, so the body is only a hint: take the payment ID
         // from it and get everything else, including which order it pays, from Durianpay.
         $durianpayPaymentId = $data['data']['id'] ?? null;
+        $signature = $data['data']['signature'] ?? null;
+        if (!is_string($signature) || preg_match('/^[a-f0-9]{64}$/D', $signature) !== 1)
+        {
+            return;
+        }
 
         $payment = $this->durianpay->fetchPayment($durianpayPaymentId);
 
         $order = wc_get_order(intval($payment['order']['order_ref_id'] ?? 0));
 
         // Also skips orders that are already paid
-        if ($this->durianpay->isPaymentVerified($order, $payment) === false)
+        if (!$this->durianpay->isPaymentVerified($order, $payment, false)
+            || !$this->durianpay->verifyPaymentSignature($durianpayPaymentId, $signature))
         {
             return;
         }
 
+        // A completed payment may precede the backend order status update.
+        // Ask the sender to retry rather than acknowledge a premature completion.
+        if (($payment['order']['status'] ?? null) !== 'completed')
+        {
+            http_response_code(503);
+            header('Retry-After: 30');
+            return;
+        }
+
         $this->durianpay->updateOrder($order, true, "", $durianpayPaymentId, null, true);
-        $order->update_status('processing');
         exit;
     }
 }
