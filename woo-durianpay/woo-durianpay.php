@@ -1042,7 +1042,10 @@ EOT;
 
                 if ($success === false)
                 {
-                    $error = 'WOOCOMMERCE_ERROR: Durianpay has not confirmed this payment.';
+                    // The order-received page does not print notices, so show this on checkout
+                    $this->add_notice("We haven't received your payment yet. If you've already paid, your order will update once confirmed.", 'notice');
+                    wp_redirect(wc_get_checkout_url());
+                    exit;
                 }
             }
             else
