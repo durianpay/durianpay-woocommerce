@@ -105,14 +105,26 @@ class DP_Webhook
             return;
         }
 
-        $payment = $this->durianpay->fetchPayment($durianpayPaymentId);
+        $payment = $this->durianpay->fetchPayment($durianpayPaymentId, $retryable);
+        if ($retryable)
+        {
+            $this->retryLater();
+            return;
+        }
 
         $order = wc_get_order(intval($payment['order']['order_ref_id'] ?? 0));
 
         // Also skips orders that are already paid
-        if (!$this->durianpay->isPaymentVerified($order, $payment, false)
-            || !$this->durianpay->verifyPaymentSignature($durianpayPaymentId, $signature))
+        if (!$this->durianpay->isPaymentVerified($order, $payment, false))
         {
+            return;
+        }
+        if (!$this->durianpay->verifyPaymentSignature($durianpayPaymentId, $signature, $retryable))
+        {
+            if ($retryable)
+            {
+                $this->retryLater();
+            }
             return;
         }
 
@@ -120,12 +132,17 @@ class DP_Webhook
         // Ask the sender to retry rather than acknowledge a premature completion.
         if (($payment['order']['status'] ?? null) !== 'completed')
         {
-            http_response_code(503);
-            header('Retry-After: 30');
+            $this->retryLater();
             return;
         }
 
         $this->durianpay->updateOrder($order, true, "", $durianpayPaymentId, null, true);
         exit;
+    }
+
+    private function retryLater()
+    {
+        http_response_code(503);
+        header('Retry-After: 30');
     }
 }

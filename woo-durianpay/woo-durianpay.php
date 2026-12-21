@@ -987,8 +987,9 @@ EOT;
          * Fetches a payment, with its order, from the Durianpay API.
          * Returns the payment data, or an empty array if Durianpay did not return one.
          */
-        public function fetchPayment($paymentId)
+        public function fetchPayment($paymentId, &$retryable = null)
         {
+            $retryable = false;
             // Payment IDs look like pay_XXXX; anything else never reaches the URL
             if (!is_string($paymentId) || preg_match('/^pay_[A-Za-z0-9_]+$/D', $paymentId) !== 1)
             {
@@ -998,10 +999,11 @@ EOT;
             try
             {
                 // Api::getFullUrl() drops the last character, hence the trailing "/"
-                $response = $this->getDurianpayApiInstance()->request->request('GET', "payments/$paymentId?expand=order/");
+                $response = $this->getDurianpayApiInstance()->request->request('GET', "payments/$paymentId?expand=order/", [], $retryable);
             }
             catch (Exception $e)
             {
+                $retryable = true;
                 error_log('Durianpay: could not fetch payment ' . $paymentId . ': ' . $e->getMessage());
                 return [];
             }
@@ -1039,8 +1041,9 @@ EOT;
          * Verify the legacy payment signature with Durianpay. This proves signature
          * validity only; the scoped payment lookup and order checks are still required.
          */
-        public function verifyPaymentSignature($paymentId, $signature)
+        public function verifyPaymentSignature($paymentId, $signature, &$retryable = null)
         {
+            $retryable = false;
             if (!is_string($paymentId) || preg_match('/^pay_[A-Za-z0-9_]+$/D', $paymentId) !== 1
                 || !is_string($signature) || preg_match('/^[a-f0-9]{64}$/D', $signature) !== 1)
             {
@@ -1049,12 +1052,13 @@ EOT;
             try
             {
                 $result = $this->getDurianpayApiInstance()->request->request(
-                    'POST', "v1/payments/$paymentId/verify/", ['verification_signature' => $signature]
+                    'POST', "v1/payments/$paymentId/verify/", ['verification_signature' => $signature], $retryable
                 );
                 return empty($result['error']) && ($result['data'] ?? null) === true;
             }
             catch (Exception $e)
             {
+                $retryable = true;
                 return false;
             }
         }
