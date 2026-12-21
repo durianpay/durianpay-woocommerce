@@ -1,19 +1,24 @@
 (function() {
     var data = durianpay_wc_checkout_vars;
+    var openTimeout;
+    var checkout;
+
+    function showCheckoutError() {
+      clearTimeout(openTimeout);
+      document.getElementById('msg-durianpay-open-failed').hidden = false;
+    }
 
     data.onSuccess = function(response) {
-      console.log("payment success: ", response);
+      clearTimeout(openTimeout);
       document.getElementById('durianpay_payment_id').value = response.payment_id;
       document.getElementById('durianpay_payment_success').value = response.success;
       document.durianpayform.submit();
     }
 
-    data.onFailure = function(response) {
-      console.log("payment failed: ", response);
-    }
+    data.onFailure = showCheckoutError;
 
     data.onClose = function(response) {
-        console.log("payment modal closed: ", response);
+        clearTimeout(openTimeout);
         setDisabled('dpay-checkout-btn', false);
         
         document.getElementById('durianpay_payment_success').value = response.success;
@@ -26,8 +31,6 @@
         }
     }
     
-    var durianpayCheckout = Durianpay.init(data);
-
     var setDisabled = function(id, state) {
         if (typeof state === 'undefined') {
           state = true;
@@ -45,7 +48,19 @@
     // global method
     function openCheckout() {
         setDisabled('dpay-checkout-btn');
-        durianpayCheckout.checkout();
+        document.getElementById('msg-durianpay-open-failed').hidden = true;
+        try {
+            checkout = checkout || Durianpay.init(data);
+            // The SDK opens asynchronously without returning a promise.
+            openTimeout = setTimeout(function () {
+                if (!document.querySelector('iframe[id^="dpay-checkout-modal-iframe-"]')) {
+                    showCheckoutError();
+                }
+            }, 15000);
+            checkout.checkout();
+        } catch (error) {
+            showCheckoutError();
+        }
     }
 
     function addEvent(element, evnt, funct) {
@@ -54,13 +69,17 @@
     } else return element.addEventListener(evnt, funct, false);
     }
 
-    if (document.readyState === 'complete') {
+    function startCheckout() {
         addEvent(document.getElementById('dpay-checkout-btn'), 'click', openCheckout);
-        openCheckout();
-    } else {
-        document.addEventListener('DOMContentLoaded', function() {
-            addEvent(document.getElementById('dpay-checkout-btn'), 'click', openCheckout);
-            openCheckout();
+        addEvent(document.getElementById('dpay-checkout-reload'), 'click', function () {
+            window.location.reload();
         });
+        openCheckout();
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', startCheckout);
+    } else {
+        startCheckout();
     }
   })();
