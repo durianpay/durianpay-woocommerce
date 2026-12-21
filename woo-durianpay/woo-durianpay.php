@@ -3,8 +3,8 @@
  * Plugin Name: Durianpay for WooCommerce
  * Plugin URI: https://durianpay.id/plugins/woocommerce
  * Description: Durianpay Payment Gateway Integration for WooCommerce
- * Version: 2.0.1
- * Stable tag: 2.0.1
+ * Version: 2.0.2
+ * Stable tag: 2.0.2
  * Requires PHP: 8.0
  * Author: Team Durianpay
  * WC tested up to: 9.1.2
@@ -18,6 +18,7 @@ if ( ! defined( 'ABSPATH' ) )
     exit; // Exit if accessed directly
 }
 
+require_once __DIR__.'/includes/durianpay-verification.php';
 require_once __DIR__.'/includes/durianpay-webhook.php';
 require_once __DIR__.'/durianpay-sdk/Durianpay.php';
 require_once ABSPATH . 'wp-admin/includes/plugin.php';
@@ -79,6 +80,8 @@ function woocommerce_durianpay_init()
     {
          // This one stores the WooCommerce Order Id
          const SESSION_KEY                     = 'durianpay_wc_order_id';
+         const ORDER_ID_META                   = '_durianpay_order_id';
+         const ORDER_SHIPPING_META             = '_durianpay_order_shipping_fee';
          const DURIANPAY_PAYMENT_ID            = 'durianpay_payment_id';
          const DURIANPAY_PAYMENT_SUCCESS       = 'durianpay_payment_success';
          const DURIANPAY_ORDER_ID              = 'durianpay_order_id';
@@ -501,18 +504,25 @@ function woocommerce_durianpay_init()
 
             try
             {
-                $durianpayOrderId = $woocommerce->session->get($sessionKey);
-
-                // If we don't have an Order
-                // or the if the order is present in session but doesn't match what we have saved
-                if ($durianpayOrderId === null)
+                $order = wc_get_order($orderId);
+                if (!($order instanceof WC_Order))
                 {
-                    $create = true;
+                    return new Exception("Order not found");
                 }
-                else
+
+                // The persistent association is authoritative across sessions.
+                $durianpayOrderId = $order->get_meta(self::ORDER_ID_META, true);
+                if (is_string($durianpayOrderId) && preg_match('/^ord_[A-Za-z0-9_]+$/D', $durianpayOrderId) === 1)
                 {
+                    $woocommerce->session->set($sessionKey, $durianpayOrderId);
                     return $durianpayOrderId;
                 }
+                if ($woocommerce->session->get($sessionKey) !== null)
+                {
+                    // Do not silently bind a historical pending order from a session.
+                    return new Exception("Please contact the merchant to reconcile the existing payment.");
+                }
+                $create = true;
             }
             // Order doesn't exist or verification failed
             // So try creating one
@@ -718,8 +728,15 @@ function woocommerce_durianpay_init()
                 return null;
             }
 
-            $durianpayOrderId = $durianpayOrder['data']['id'];
-            $woocommerce->session->set($sessionKey, $durianpayOrderId);                
+            $durianpayOrderId = $durianpayOrder['data']['id'] ?? null;
+            if (!is_string($durianpayOrderId) || preg_match('/^ord_[A-Za-z0-9_]+$/D', $durianpayOrderId) !== 1)
+            {
+                return null;
+            }
+            $order->update_meta_data(self::ORDER_ID_META, $durianpayOrderId);
+            $order->update_meta_data(self::ORDER_SHIPPING_META, (string) $data['shipping_fee']);
+            $order->save();
+            $woocommerce->session->set($sessionKey, $durianpayOrderId);
             $order->add_order_note("Durianpay OrderId: $durianpayOrderId");
             
             return $durianpayOrderId;
@@ -973,7 +990,7 @@ EOT;
         public function fetchPayment($paymentId)
         {
             // Payment IDs look like pay_XXXX; anything else never reaches the URL
-            if (!is_string($paymentId) || preg_match('/^[A-Za-z0-9_]+$/', $paymentId) !== 1)
+            if (!is_string($paymentId) || preg_match('/^pay_[A-Za-z0-9_]+$/D', $paymentId) !== 1)
             {
                 return [];
             }
@@ -989,15 +1006,15 @@ EOT;
                 return [];
             }
 
-            // The SDK does not check HTTP status codes: an error response simply has no "data"
-            return is_array($response['data'] ?? null) ? $response['data'] : [];
+            $payment = $response['data'] ?? null;
+            return empty($response['error']) && is_array($payment) && ($payment['id'] ?? null) === $paymentId ? $payment : [];
         }
 
         /**
          * Whether Durianpay reports $payment (from fetchPayment) as completed for this
          * unpaid Durianpay order. Never mark an order paid on the browser's or a webhook's word.
          */
-        public function isPaymentVerified($order, array $payment)
+        public function isPaymentVerified($order, array $payment, $requireCompletedOrder = true)
         {
             if (!($order instanceof WC_Order))
             {
@@ -1007,12 +1024,39 @@ EOT;
             // Same amount getOrderCreationData() sends; catches totals changed after the Durianpay order was made
             $expectedAmount = round($order->get_total() - (float) $this->getShippingFee($order));
 
+            $expectedOrderId = $order->get_meta(self::ORDER_ID_META, true);
+            $expectedShipping = $order->get_meta(self::ORDER_SHIPPING_META, true);
+
             return $order->get_payment_method() === $this->id
                 && $order->needs_payment()
-                && ($payment['status'] ?? null) === 'completed'
-                && ($payment['order']['order_ref_id'] ?? null) === (string) $order->get_id()
-                && ($payment['order']['currency'] ?? null) === $this->getOrderCurrency($order)
-                && (float) ($payment['order']['amount'] ?? -1) === (float) $expectedAmount;
+                && is_numeric($expectedShipping)
+                && (float) $expectedShipping === (float) $this->getShippingFee($order)
+                && durianpay_payment_matches_order($payment, $expectedOrderId, (string) $order->get_id(),
+                    $this->getOrderCurrency($order), $expectedAmount, $requireCompletedOrder);
+        }
+
+         /**
+         * Verify the legacy payment signature with Durianpay. This proves signature
+         * validity only; the scoped payment lookup and order checks are still required.
+         */
+        public function verifyPaymentSignature($paymentId, $signature)
+        {
+            if (!is_string($paymentId) || preg_match('/^pay_[A-Za-z0-9_]+$/D', $paymentId) !== 1
+                || !is_string($signature) || preg_match('/^[a-f0-9]{64}$/D', $signature) !== 1)
+            {
+                return false;
+            }
+            try
+            {
+                $result = $this->getDurianpayApiInstance()->request->request(
+                    'POST', "v1/payments/$paymentId/verify/", ['verification_signature' => $signature]
+                );
+                return empty($result['error']) && ($result['data'] ?? null) === true;
+            }
+            catch (Exception $e)
+            {
+                return false;
+            }
         }
 
          /**
