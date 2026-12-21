@@ -82,6 +82,8 @@ function woocommerce_durianpay_init()
          const SESSION_KEY                     = 'durianpay_wc_order_id';
          const ORDER_ID_META                   = '_durianpay_order_id';
          const ORDER_SHIPPING_META             = '_durianpay_order_shipping_fee';
+         const CHECKOUT_TOKEN_META              = '_durianpay_checkout_token';
+         const CHECKOUT_TOKEN_EXPIRY_META       = '_durianpay_checkout_token_expiry';
          const DURIANPAY_PAYMENT_ID            = 'durianpay_payment_id';
          const DURIANPAY_PAYMENT_SUCCESS       = 'durianpay_payment_success';
          const DURIANPAY_ORDER_ID              = 'durianpay_order_id';
@@ -581,9 +583,15 @@ function woocommerce_durianpay_init()
                 throw new Exception("DURIANPAY ERROR: Order creation failed with the message: '$message'.");
             }
 
-            return [
-                'order_id'  =>  $durianpayOrderId
-            ];
+            $order = wc_get_order($orderId);
+            $token = $order->get_meta(self::CHECKOUT_TOKEN_META, true);
+            $expiresAt = (int) $order->get_meta(self::CHECKOUT_TOKEN_EXPIRY_META, true);
+            if (!is_string($token) || $token === '' || $expiresAt <= time())
+            {
+                throw new Exception(__('Payment cannot be opened for this order. If you have already paid or need to continue, please contact the store.', $this->id));
+            }
+
+            return $this->getCheckoutArguments($order, $durianpayOrderId, $token);
         }
 
          /**
@@ -592,18 +600,14 @@ function woocommerce_durianpay_init()
          **/
         public function generate_durianpay_form($orderId)
         {
-            $order = new WC_Order($orderId);
-
             try
             {
-                $params = $this->getDurianpayPaymentParams($orderId);
+                $checkoutArgs = $this->getDurianpayPaymentParams($orderId);
             }
             catch (Exception $e)
             {
-                return $e->getMessage();
+                return '<p role="alert">' . esc_html($e->getMessage()) . '</p>';
             }
-
-            $checkoutArgs = $this->getCheckoutArguments($order, $params);
 
             $html = '<p>'.__('Thank you for your order, please click the button below to pay with Durianpay.', $this->id).'</p>';
 
@@ -618,29 +622,8 @@ function woocommerce_durianpay_init()
          * @param  WC_Order $order WC Order
          * @return array checkout params
          */
-        private function getDefaultCheckoutArguments($order)
+        private function getCheckoutArguments($order, $durianpayOrderId, $accessKey)
         {
-            $total = parse_number($order->get_total());
-            $callbackUrl = $this->getRedirectUrl();
-            $orderId = $order->get_order_number();
-            $productinfo = "Order $orderId";
-            $mod_version = get_plugin_data(plugin_dir_path(__FILE__) . 'woo-durianpay.php')['Version'];
-            $order = new WC_Order($orderId);
-            $amount = number_format(round($total), 2);
-
-            $api = $this->getDurianpayApiInstance();
-
-            try
-            {
-                $response = $api->auth->login()->toArray();
-            }
-            catch (Exception $e)
-            {
-                return $e->getMessage();
-            }
-
-            $accessKey = $response['data']['access_token'];
-            
             // Determine environment based on secret key
             $environment = 'production';
             $secret = $this->getSetting('key_secret');
@@ -653,8 +636,8 @@ function woocommerce_durianpay_init()
                 'environment'         => $environment,
                 'container_elem'      => "pay-btn-container",
                 'order_info'          => array(
-		    'id' => $this->createOrGetDurianpayOrderId($orderId),
-		    'customer_info' => $this->getCustomerInfo($order),
+                    'id' => $durianpayOrderId,
+                    'customer_info' => $this->getCustomerInfo($order),
                 ),
             );
         }
@@ -686,20 +669,6 @@ function woocommerce_durianpay_init()
             }
 
             return $order->get_shipping_total();
-        }
-
-         /**
-         * Returns array of checkout params
-         */
-        private function getCheckoutArguments($order, $params)
-        {
-            $args = $this->getDefaultCheckoutArguments($order);
-
-            $currency = $this->getOrderCurrency($order);
-
-            $args = array_merge($args, $params);
-
-            return $args;
         }
 
         protected function createDurianpayOrderId($orderId, $sessionKey)
@@ -735,6 +704,13 @@ function woocommerce_durianpay_init()
             }
             $order->update_meta_data(self::ORDER_ID_META, $durianpayOrderId);
             $order->update_meta_data(self::ORDER_SHIPPING_META, (string) $data['shipping_fee']);
+            $token = $durianpayOrder['data']['access_token'] ?? null;
+            $expiry = $durianpayOrder['data']['expire_time'] ?? null;
+            if (is_string($token) && $token !== '' && is_string($expiry) && ($expiresAt = strtotime($expiry)) > time())
+            {
+                $order->update_meta_data(self::CHECKOUT_TOKEN_META, $token);
+                $order->update_meta_data(self::CHECKOUT_TOKEN_EXPIRY_META, $expiresAt);
+            }
             $order->save();
             $woocommerce->session->set($sessionKey, $durianpayOrderId);
             $order->add_order_note("Durianpay OrderId: $durianpayOrderId");
@@ -918,6 +894,10 @@ function woocommerce_durianpay_init()
             </form>
             <p id="msg-durianpay-success" class="woocommerce-info woocommerce-message" style="display:none">
                 Please wait while we are processing your payment.
+            </p>
+            <p id="msg-durianpay-open-failed" role="alert" hidden>
+                Payment could not open. If you have already paid, do not pay again.
+                <button type="button" id="dpay-checkout-reload">Reload this order</button>
             </p>
             <div id="pay-btn-container" class="pay">
                 <button id="dpay-checkout-btn" class="dpay-payment-button btn filled">Pay Now</button>
