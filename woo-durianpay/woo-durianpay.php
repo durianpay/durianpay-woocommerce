@@ -164,6 +164,11 @@ function woocommerce_durianpay_init()
 
         public function getCustomOrdercreationMessage($thank_you_title, $order)
         {
+            if ($order instanceof WC_Order && $order->get_payment_method() === $this->id && $order->needs_payment())
+            {
+                return "We haven't received your payment yet. If you've already paid, your order will update once confirmed.";
+            }
+
             $message =  $this->getSetting('order_success_message');
             if (isset($message) === false)
             {
@@ -1040,12 +1045,10 @@ EOT;
                 // The browser saying "paid" proves nothing: ask Durianpay.
                 $success = $this->isPaymentVerified($order, $this->fetchPayment($durianpayPaymentId));
 
+                // getCustomOrdercreationMessage() tells the customer the payment is still awaited
                 if ($success === false)
                 {
-                    // The order-received page does not print notices, so show this on checkout
-                    $this->add_notice("We haven't received your payment yet. If you've already paid, your order will update once confirmed.", 'notice');
-                    wp_redirect(wc_get_checkout_url());
-                    exit;
+                    $this->redirectUser($order);
                 }
             }
             else
