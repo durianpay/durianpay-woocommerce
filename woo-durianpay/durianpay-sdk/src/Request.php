@@ -28,16 +28,16 @@ class Request
      * @return array Response data in array format. Not meant
      * to be used directly
      */
-    public function request($method, $url, $data = [])
+    public function request($method, $url, $data = [], &$retryable = null)
     {
         $url = Api::getFullUrl($url);
 
         $headers = $this->getRequestHeaders();
 
-        return $this->_request($method, $url, $data, $headers);
+        return $this->_request($method, $url, $data, $headers, $retryable);
     }
 
-    private function _request($method, $url, $payload = [], $headers = []) {
+    private function _request($method, $url, $payload, $headers, &$retryable) {
         $ch = curl_init();
 
         curl_setopt($ch, CURLOPT_URL, $url);
@@ -62,10 +62,18 @@ class Request
         curl_setopt($ch, CURLOPT_TIMEOUT, 30);
 
         $output = curl_exec($ch);
-
+        $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         curl_close($ch);
 
-        return json_decode($output, true);
+        $response = is_string($output) ? json_decode($output, true) : null;
+        $retryable = $status === 0 || $status === 408 || $status === 429 || $status >= 500
+            || ($status >= 200 && $status < 300 && !is_array($response));
+        if ($status < 200 || $status >= 300 || !is_array($response)) {
+            $response = is_array($response) ? $response : [];
+            unset($response['data']);
+            $response['error'] = $response['error'] ?? 'Durianpay API request failed';
+        }
+        return $response;
     }
 
     /**
